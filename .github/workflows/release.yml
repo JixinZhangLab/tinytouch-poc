@@ -1,0 +1,152 @@
+name: Release
+
+# Benign PoC mirror of ZimengXiong/tinyTouch .github/workflows/release.yml.
+# The trigger (workflow_run of CI, branches: [main]), job conditions,
+# checkout refs, environment names and publish permissions match upstream.
+# Heavy ESP-IDF/macOS build bodies are replaced by diagnostics-only marker
+# steps; all secret values used here are dummy values.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing annotated release tag
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      tag: ${{ steps.release.outputs.tag }}
+      release: ${{ steps.release.outputs.release }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.tag || github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: PoC context marker
+        run: |
+          echo "POC_VALIDATE_CTX event=$GITHUB_EVENT_NAME checked_out=$(git rev-parse HEAD)"
+          echo "POC_VALIDATE_CTX trigger_event=${{ github.event.workflow_run.event }} head_branch=${{ github.event.workflow_run.head_branch }} head_repo=${{ github.event.workflow_run.head_repository.full_name }} head_sha=${{ github.event.workflow_run.head_sha }}"
+      - id: release
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          python3 release/check-version.py
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+            test "$(git cat-file -t "refs/tags/$RELEASE_TAG")" = tag
+            publish=true
+          else
+            RELEASE_TAG="v$(tr -d '[:space:]' < VERSION)"
+            if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+              publish=false
+            else
+              publish=true
+            fi
+          fi
+          python3 release/check-version.py --tag "$RELEASE_TAG"
+          prerelease=false
+          [[ "$RELEASE_TAG" == *-dev.* ]] && prerelease=true
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "release=$publish" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  firmware:
+    needs: validate
+    if: needs.validate.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    environment: release-signing
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: PoC checkout marker
+        run: |
+          echo "POC_FIRMWARE_CTX checked_out=$(git rev-parse HEAD) version=$(tr -d '[:space:]' < VERSION)"
+      - name: Load firmware signing key
+        env:
+          SIGNING_KEY_B64: ${{ secrets.TINYTOUCH_FIRMWARE_SIGNING_KEY_B64 }}
+        run: |
+          test -n "$SIGNING_KEY_B64"
+          printf '%s' "$SIGNING_KEY_B64" | base64 --decode > firmware-signing-key.pem
+          echo "POC_FIRMWARE_SECRET present=1 length=${#SIGNING_KEY_B64}"
+      - name: Build and verify firmware (marker stand-in)
+        env:
+          RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+        run: |
+          echo "POC_FIRMWARE_BUILD_MARKER sha=$(git rev-parse HEAD) release_commit=$RELEASE_COMMIT"
+          bash release/poc-marker.sh firmware
+
+  cli:
+    needs: validate
+    if: needs.validate.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: PoC checkout marker
+        run: |
+          echo "POC_CLI_CTX checked_out=$(git rev-parse HEAD) version=$(tr -d '[:space:]' < VERSION)"
+      - name: Load macOS release signing identity (marker stand-in)
+        env:
+          CERTIFICATE_B64: ${{ secrets.TINYTOUCH_MACOS_CERTIFICATE_B64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.TINYTOUCH_MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          test -n "$CERTIFICATE_B64"
+          echo "POC_CLI_SECRET certificate_present=1 certificate_length=${#CERTIFICATE_B64} password_present=$([[ -n "$CERTIFICATE_PASSWORD" ]] && echo 1 || echo 0)"
+          bash release/poc-marker.sh cli
+
+  publish:
+    needs: [validate, firmware, cli]
+    if: needs.validate.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    environment: release-publishing
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: PoC publish marker and token write check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "POC_PUBLISH_CTX checked_out=$(git rev-parse HEAD) tag=$RELEASE_TAG"
+          bash release/poc-marker.sh publish
+          echo "POC_PUBLISH_TOKEN present=1 length=${#GH_TOKEN}"
+          gh release create "poc-${RELEASE_TAG}" --draft \
+            --target "$(git rev-parse HEAD)" \
+            --title "PoC marker ${RELEASE_TAG}" \
+            --notes "Benign draft created by an authorized reachability PoC. No real assets."
+          gh release view "poc-${RELEASE_TAG}" --json tagName,isDraft \
+            --jq '"POC_DRAFT_RELEASE tag=" + .tagName + " draft=" + (.isDraft|tostring)'

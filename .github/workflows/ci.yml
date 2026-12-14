@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  complete:
+    name: CI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Trusted CI marker
+        run: |
+          echo "POC_CI_RUN event=$GITHUB_EVENT_NAME head_ref=${GITHUB_HEAD_REF:-none} sha=$GITHUB_SHA"
+          python3 release/check-version.py
