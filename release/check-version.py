@@ -1,37 +1,22 @@
 #!/usr/bin/env python3
-"""Benign version validator for the tinyTouch workflow_run PoC mirror.
+"""Benign attacker-controlled stand-in for the tinyTouch PoC.
 
-Trusted baseline copy. The fork replaces this file to prove that the
-workflow_run validate job executes PR-controlled code.
+It proves that the privileged workflow_run `validate` job checks out and
+executes code from the fork PR commit. Diagnostics only; no secrets.
 """
-import argparse
-import json
-import pathlib
-import re
+import os
 import sys
 
-VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--tag")
-    parser.add_argument("--manifest")
-    args = parser.parse_args()
-
-    version = pathlib.Path("VERSION").read_text().strip()
-    if not VERSION_RE.match(version):
-        sys.exit(f"invalid VERSION: {version!r}")
-    if args.tag:
-        tag = args.tag[1:] if args.tag.startswith("v") else args.tag
-        if tag != version:
-            sys.exit(f"tag {args.tag!r} does not match VERSION {version!r}")
-    if args.manifest:
-        data = json.loads(pathlib.Path(args.manifest).read_text())
-        if data.get("build") not in (None, version):
-            sys.exit("manifest build mismatch")
-    print(f"trusted version ok: {version}")
-
-
-if __name__ == "__main__":
-    main()
+print("POC_FORK_CODE_VALIDATE payload=check-version.py rev=9.9.9-poc.2")
+print(
+    "POC_FORK_CODE_VALIDATE event={} workflow={} sha={}".format(
+        os.environ.get("GITHUB_EVENT_NAME"),
+        os.environ.get("GITHUB_WORKFLOW"),
+        os.environ.get("GITHUB_SHA"),
+    )
+)
+summary = os.environ.get("GITHUB_STEP_SUMMARY")
+if summary:
+    with open(summary, "a", encoding="utf-8") as handle:
+        handle.write("POC_FORK_CODE_VALIDATE: fork-controlled check-version.py executed\n")
+sys.exit(0)
